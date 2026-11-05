@@ -1,19 +1,21 @@
 # RCVD Deployment Notes
 
-Operational tuning notes for deploying RCVD on Linux hosts. This document
+Operational tuning notes for deploying RCVD on Linux and BSD hosts. This
+document offers general guidance rather than per-release detail. It
 focuses on the kernel-level settings that affect DNS-over-QUIC (DoQ)
 performance, with separate guidance for workstations and servers.
 
-## UDP Receive Buffer (`net.core.rmem_max`)
+## UDP Receive Buffer
 
 > **TL;DR:** The upstream quic-go library assumes deployment on a server, so
 > you may see warnings about UDP receive buffer size (`net.core.rmem_max`) on
-> a normal workstation. These are cosmetic on a workstation — safe to ignore.
+> a normal workstation. These are cosmetic on a workstation and safe to
+> ignore.
 > On servers under real load, tune the buffer (see below).
 
 ### The Warning
 
-When RCVD starts on Linux, you may see a quic-go warning in the logs:
+When RCVD starts, you may see a quic-go warning in the logs:
 
 ```
 failed to sufficiently increase receive buffer size
@@ -21,17 +23,24 @@ failed to sufficiently increase receive buffer size
 See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
 ```
 
+The exact numbers depend on your kernel and its defaults. Whether the
+warning appears at all is the useful signal: no warning means the host
+already allows the buffer size quic-go wants.
+
 ### What It Means
 
 QUIC runs over UDP. The kernel buffers incoming UDP packets between when
 they arrive on the wire and when the application (RCVD) reads them. If the
-buffer is too small and packets arrive in a burst — which is normal for
-QUIC's congestion control — the kernel drops packets, forcing QUIC to
+buffer is too small and packets arrive in a burst (which is normal for
+QUIC's congestion control), the kernel drops packets, forcing QUIC to
 retransmit and degrading performance.
 
-quic-go requests **7168 KiB (7 MiB)** for receive and send buffers. Linux
-caps the request at `net.core.rmem_max` / `net.core.wmem_max`. On most
-default installs these are set well below 7 MiB, so the warning fires.
+quic-go requests **7168 KiB (7 MiB)** for receive and send buffers. The
+kernel caps the request at a system-wide ceiling (`net.core.rmem_max` /
+`net.core.wmem_max` on Linux). Default ceilings vary by kernel version and
+distribution, and change over time, so check for the warning rather than
+assuming a default. When RCVD runs with `CAP_NET_ADMIN` (or as root),
+quic-go can bypass the Linux ceiling, so the warning may not appear there.
 
 The warning is **non-fatal**. RCVD will still work, just less efficiently
 under load.
@@ -56,9 +65,8 @@ never notice.
 On a developer workstation or single-user desktop:
 
 - The warning is cosmetic. You can safely ignore it.
-- Default `net.core.rmem_max` on most distros ranges from 208 KiB to 7 MiB,
-  with 208 KiB being the most common default (Debian, Ubuntu, Alpine).
-  This is fine for typical workstation DNS query rates (1–10 qps).
+- Whatever your kernel's default ceiling is, it is fine for typical
+  workstation DNS query rates (1–10 qps).
 - If you find the warning noisy in logs, you can tune the values, but
   this is a preference, not a requirement.
 
@@ -133,7 +141,7 @@ worth knowing about.
 
 ### Always-On Router / Server
 
-- No sleep/wake cycles — the network stack stays clean.
+- No sleep/wake cycles, so the network stack stays clean.
 - Uptime tracking is reliable.
 - No spurious parse errors from stale kernel network buffers.
 - The intended shape for production DNS infrastructure (ISP, enterprise,
@@ -141,7 +149,7 @@ worth knowing about.
 
 ### Laptop / Roaming Workstation
 
-- Excellent for privacy-first roaming (hotel WiFi, coffee shops, airports) —
+- Excellent for privacy-first roaming (hotel WiFi, coffee shops, airports):
   encrypted upstreams mean the local network never sees cleartext DNS.
 - After a resume, you may see harmless `parse query error` entries in the log:
   these come from UDP buffer residue left in the kernel across the suspend,
@@ -149,11 +157,11 @@ worth knowing about.
 - The uptime statistic can read inaccurately across suspend/resume cycles.
 - When interfaces go down and back up, DNS may be briefly unavailable during
   the network state transition.
-- Queries are handled gracefully throughout — these conditions are logged but
-  not blocking, and there is no cleartext fallback.
+- Queries are handled gracefully throughout. These conditions are logged
+  but not blocking, and there is no cleartext fallback.
 
 **Recommended mitigation:** run RCVD under a service manager with automatic
-restart — e.g. a systemd unit with `Restart=on-failure` — so it recovers
+restart (e.g. a systemd unit with `Restart=on-failure`) so it recovers
 cleanly across network transitions. Service units (systemd, OpenRC, launchd)
 live in https://github.com/rcvd-dns/packaging
 
@@ -172,6 +180,8 @@ per-process limit in the systemd unit file or via PAM:
 LimitNOFILE=65536
 ```
 
+On OpenRC, set `rc_ulimit="-n 65536"` in `/etc/conf.d/rcvd`.
+
 This is more relevant when RCVD serves many clients or proxies queries
 to many upstream resolvers simultaneously.
 
@@ -186,51 +196,66 @@ messages in `dmesg`.
 
 Mitigations:
 - Raise `net.netfilter.nf_conntrack_max` (server only)
-- Or mark UDP port 853 traffic as `NOTRACK` if firewall policy allows
+- Or exempt RCVD's QUIC traffic from connection tracking (`notrack` in
+  nftables) if firewall policy allows: UDP 853 for DoQ, and UDP 443 if
+  RCVD serves DoH3
 
-## Per-Distribution Notes
+## Per-Platform Notes
 
-### Debian / Ubuntu
+These notes name the relevant knob on each platform. Defaults move between
+releases, so let the quic-go warning tell you whether tuning is needed.
 
-Default `net.core.rmem_max` is typically 208 KiB. Tuning is recommended
-for servers. The `sysctl.d` drop-in approach above works as-is.
+### Linux Distributions
 
-### Alpine Linux
+The ceilings come from the kernel, not the distribution, so the
+`/etc/sysctl.d/` drop-in above works the same on Debian, Ubuntu, Alpine,
+Fedora, RHEL and others. Recent kernels ship larger defaults than older
+ones, and a long-term-support kernel may lag well behind. If the warning
+does not appear, no tuning is needed.
 
-Defaults are similar to Debian. Use `/etc/sysctl.d/` for persistence.
-Note that Alpine uses musl libc and OpenRC, but the kernel sysctls
-behave the same way.
+### NetBSD
 
-### Fedora / RHEL
-
-Defaults often higher than Debian (around 4 MiB) but still below the
-quic-go target. Tuning recommended for servers.
-
-### FreeBSD / OpenBSD
-
-BSD systems use different sysctl names for UDP buffer tuning. The
-per-socket send/receive space and the maximum socket buffer are the
-relevant knobs:
+The ceiling is `kern.sbmax`. The kernel reserves part of it for mbuf
+overhead, so set it comfortably above the 7 MiB target:
 
 ```sh
-# FreeBSD — apply now
-sysctl net.inet.udp.recvspace=2097152
-sysctl net.inet.udp.maxdgram=65535
+# Apply now
+sysctl -w kern.sbmax=10485760
+
+# Persist across reboots in /etc/sysctl.conf
+kern.sbmax=10485760
+```
+
+Leave `net.inet.udp.recvspace` at its default. It sizes every UDP socket
+on the host, and raising it past the usable ceiling makes new UDP sockets
+fail with `ENOBUFS`.
+
+### FreeBSD
+
+The ceiling is `kern.ipc.maxsockbuf`. Recent releases ship a default large
+enough for quic-go. If the warning appears, raise it to 8 MiB:
+
+```sh
+# Apply now
 sysctl kern.ipc.maxsockbuf=8388608
 
 # Persist across reboots in /etc/sysctl.conf
-net.inet.udp.recvspace=2097152
 kern.ipc.maxsockbuf=8388608
 ```
 
-`kern.ipc.maxsockbuf` is the ceiling a socket may request, so it must be
-at least as large as quic-go's 7 MiB target (8 MiB above leaves headroom);
-`net.inet.udp.recvspace` sets the default UDP receive buffer. OpenBSD uses
-the same `net.inet.udp.recvspace` name and applies values via
-`/etc/sysctl.conf` identically. Verify with `sysctl net.inet.udp.recvspace
-kern.ipc.maxsockbuf`.
+As on NetBSD, leave `net.inet.udp.recvspace` at its default.
 
-### Container Hosts
+### OpenBSD
+
+No tuning is needed or possible. OpenBSD's socket buffer ceiling is a
+compile-time kernel constant (`SB_MAX`) with no sysctl to raise it, and
+the kernel rejects larger requests rather than clamping them. quic-go
+accounts for this and requests a smaller buffer on OpenBSD.
+
+These BSD notes are derived from kernel and quic-go source, not from field
+testing.
+
+### Linux Container Hosts
 
 If running RCVD inside a container, sysctls must be set on the **host**
 kernel, not in the container. Most container runtimes (Podman, Docker)
