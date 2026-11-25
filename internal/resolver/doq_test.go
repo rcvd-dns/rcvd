@@ -3,6 +3,7 @@ package resolver
 
 import (
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -70,9 +71,9 @@ func TestDoQResponseMatchesQuery(t *testing.T) {
 // TestDoQResponseUsable is the deterministic guard for the ISSUES 31 empty-answer-on-retry
 // break: a stale-conn DoQ retry can return a frame that parses and echoes the question but
 // carries no usable answer (truncated, or an empty NOERROR with no SOA). The field symptom was
-// an iOS DoH client (pointed at a roaming DoH tunnel) getting NOERROR/ans=0 for github.com/A —
+// an iOS DoH client (pointed at a roaming DoH tunnel) getting NOERROR/ans=0 for github.com/A,
 // an address-less "success" that breaks page loads. These must be rejected (retryable), while a
-// legitimate NODATA (empty answer WITH an SOA) and a normal answer must pass.
+// legitimate NODATA (empty answer with an SOA) and a normal answer must pass.
 func TestDoQResponseUsable(t *testing.T) {
 	answer := func() *dns.Msg {
 		m := new(dns.Msg)
@@ -97,7 +98,7 @@ func TestDoQResponseUsable(t *testing.T) {
 	emptyNoSOA := func() *dns.Msg {
 		m := new(dns.Msg)
 		m.SetQuestion("github.com.", dns.TypeA)
-		m.Rcode = dns.RcodeSuccess // NOERROR, zero answers, no SOA — the degraded frame
+		m.Rcode = dns.RcodeSuccess // NOERROR, zero answers, no SOA, the degraded frame
 		return m
 	}
 	truncated := func() *dns.Msg {
@@ -126,9 +127,9 @@ func TestDoQResponseUsable(t *testing.T) {
 }
 
 // TestDoQRecycleConnIdentity proves the ISSUES 31 shared-connection fix at the pool-pointer
-// level WITHOUT a live QUIC connection: recycleConn must only clear the pool when the bad
+// level without a live QUIC connection: recycleConn must only clear the pool when the bad
 // connection is still the pooled one. If a sibling has already replaced it, recycling the
-// stale connection must be a no-op on the pool — otherwise one query's error strands another
+// stale connection must be a no-op on the pool; otherwise one query's error strands another
 // query's freshly-dialed connection (the teardown race). We assert the pool-pointer logic;
 // the CloseWithError side effect needs a real conn and is covered by the concurrency test.
 func TestDoQRecycleConnIdentity(t *testing.T) {
@@ -141,4 +142,31 @@ func TestDoQRecycleConnIdentity(t *testing.T) {
 	// We cannot fabricate a *quic.Conn without a handshake, so identity behavior against a
 	// live connection is exercised in TestDoQClientConcurrentResponseCorrelation (upstream
 	// package). This test guards the nil-safe path and documents the contract.
+}
+
+// TestDoQExchangeTimeoutFor pins the per-leg exchange timeout: LAN dial addresses keep the
+// short timeout (fast stale-conn detection on the router leg); public IPs and hostnames get
+// the longer Internet timeout so a healthy reply delayed by one QUIC retransmit is not
+// treated as a dead connection (2026-11 AdGuard field failure).
+func TestDoQExchangeTimeoutFor(t *testing.T) {
+	cases := map[string]time.Duration{
+		"127.0.0.1":         lanExchangeTimeout,
+		"::1":               lanExchangeTimeout,
+		"10.0.0.1":          lanExchangeTimeout,
+		"192.168.1.10":      lanExchangeTimeout,
+		"fd00::53":          lanExchangeTimeout,
+		"fe80::1":           lanExchangeTimeout,
+		"94.140.14.14":      internetExchangeTimeout,
+		"2a10:50c0::ad1:ff": internetExchangeTimeout,
+		"dns.example":       internetExchangeTimeout,
+		"":                  internetExchangeTimeout,
+	}
+	for host, want := range cases {
+		if got := exchangeTimeoutFor(host); got != want {
+			t.Errorf("exchangeTimeoutFor(%q) = %v, want %v", host, got, want)
+		}
+	}
+	if got := (&DoQResolver{}).streamTimeout(); got != lanExchangeTimeout {
+		t.Errorf("zero-value resolver streamTimeout = %v, want %v", got, lanExchangeTimeout)
+	}
 }

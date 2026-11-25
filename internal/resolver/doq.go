@@ -35,9 +35,13 @@ type DoQResolver struct {
 
 	// TLS session resumption cache (RFC 9250 §5.5.3). Created once and reused
 	// across dials so re-connections after idle-close resume at 1-RTT instead of
-	// paying a full handshake. This does NOT enable 0-RTT early data (see §7.1
-	// replay risk) — resumption only accepts the §7.2 linkability tradeoff.
+	// paying a full handshake. This does not enable 0-RTT early data (see §7.1
+	// replay risk); resumption only accepts the §7.2 linkability tradeoff.
 	sessionCache tls.ClientSessionCache
+
+	// exchangeTimeout bounds one write+read on a stream (see exchangeTimeoutFor). Zero means
+	// lanExchangeTimeout, so a zero-value resolver (tests) keeps the historical behavior.
+	exchangeTimeout time.Duration
 
 	// Connection pooling per RFC 9250 §5.5.1
 	mu       sync.Mutex
@@ -58,19 +62,20 @@ func NewDoQResolver(host, dialHost string, port int, pin string, stats *statisti
 		stats:    stats,
 		// Small LRU is sufficient: a single upstream needs only a handful of
 		// resumption tickets in flight. Persists for the resolver's lifetime.
-		sessionCache: tls.NewLRUClientSessionCache(8),
+		sessionCache:    tls.NewLRUClientSessionCache(8),
+		exchangeTimeout: exchangeTimeoutFor(dialHost),
 	}
 }
 
 // SetLogger wires an optional leveled logger for retry-path diagnostics (Issue 31). When
-// set, a retried exchange records which failure triggered the retry — an idle-gap read
+// set, a retried exchange records which failure triggered the retry: an idle-gap read
 // failure (benign, expected) vs. a response-question mismatch (rare, signals cross-wiring).
 // Kept off the constructor so existing callers/tests are undisturbed; nil = silent.
 func (q *DoQResolver) SetLogger(l *logger.Logger) { q.logger = l }
 
 // logIdleRetry records a benign idle-gap recovery: bump the DoQIdleRetries counter (always,
-// so --stats shows recovery frequency) and emit the per-event line only at DEBUG. On a
-// bursty/roaming leg this fires often and was flooding the daemon log at info level — it is
+// so --stats shows recovery frequency) and emit the per-event line only at debug level. On a
+// bursty/roaming leg this fires often and was flooding the daemon log at info level. It is
 // a successful recovery, never a SERVFAIL, so info stays quiet and an operator opts into the
 // detail with [logging] level = "debug".
 func (q *DoQResolver) logIdleRetry(err error) {
@@ -78,28 +83,28 @@ func (q *DoQResolver) logIdleRetry(err error) {
 		atomic.AddInt64(&q.stats.DoQIdleRetries, 1)
 	}
 	if q.logger != nil {
-		q.logger.Debugf("DoQ retry: stale-conn read failure (idle gap) — %v", err)
+		q.logger.Debugf("DoQ retry: stale-conn read failure (idle gap): %v", err)
 	}
 }
 
-// logMismatchRetry records the rare, serious case — a response whose question does not match
+// logMismatchRetry records the rare, serious case: a response whose question does not match
 // the query (residual cross-wiring). Always logged (info), regardless of level: this is never
 // expected and an operator should always see it.
 func (q *DoQResolver) logMismatchRetry(err error) {
 	if q.logger != nil {
-		q.logger.Infof("DoQ retry: response question mismatch (rare — investigate cross-wiring) — %v", err)
+		q.logger.Infof("DoQ retry: response question mismatch (rare, investigate cross-wiring): %v", err)
 	}
 }
 
 // Resolve sends a DNS query over QUIC and returns the response.
-// On error, callers should NOT fall back to cleartext. Instead, return SERVFAIL.
+// On error, callers must not fall back to cleartext. Instead, return SERVFAIL.
 //
-// A single exchange runs via exchangeOnce. Any STREAM-scoped failure — a read
-// failure on a reused-but-stale connection, or a response-question mismatch — is
-// retried EXACTLY ONCE on a freshly dialed connection before giving up (Issue 31).
+// A single exchange runs via exchangeOnce. Any stream-scoped failure (a read
+// failure on a reused-but-stale connection, or a response-question mismatch) is
+// retried exactly once on a freshly dialed connection before giving up (Issue 31).
 // This absorbs the dominant field failure: when the router closes an idle connection
 // at 30s and a batch of concurrent queries reuse it, the first read on each fails at
-// once — a burst of same-second SERVFAILs that a single re-dial + re-ask silences.
+// once: a burst of same-second SERVFAILs that a single re-dial + re-ask silences.
 // Bounded to one retry so a genuinely down leg still fails fast (no retry storm).
 func (q *DoQResolver) Resolve(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 	if q.stats != nil {
@@ -110,7 +115,7 @@ func (q *DoQResolver) Resolve(ctx context.Context, msg *dns.Msg) (*dns.Msg, erro
 	if err == nil {
 		return resp, nil
 	}
-	// Only stream-scoped failures are safe to retry — a connection-level failure
+	// Only stream-scoped failures are safe to retry; a connection-level failure
 	// (dial/getConnection) already tried a fresh conn inside exchangeOnce.
 	if !retryable {
 		return nil, err
@@ -134,7 +139,7 @@ func (q *DoQResolver) Resolve(ctx context.Context, msg *dns.Msg) (*dns.Msg, erro
 }
 
 // errDoQQuestionMismatch marks the correlation-guard failure so the retry path can log it
-// distinctly. Sentinel (not wrapped with %w) — callers compare identity, not chains.
+// distinctly. Sentinel (not wrapped with %w); callers compare identity, not chains.
 var errDoQQuestionMismatch = fmt.Errorf("DoQ response question does not match query")
 
 // exchangeOnce performs one full DoQ request/response on the pooled connection.
@@ -143,7 +148,7 @@ var errDoQQuestionMismatch = fmt.Errorf("DoQ response question does not match qu
 // succeed; it is false for pack errors (the query itself is bad) and connection
 // failures (already retried internally). On any stream-scoped failure it recycles the
 // exact connection it used (identity-checked, so a sibling's fresh conn is never torn
-// down — the original Issue 31 shared-teardown fix, preserved).
+// down; the original Issue 31 shared-teardown fix, preserved).
 func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg, bool, error) {
 	conn, err := q.getConnection(ctx)
 	if err != nil {
@@ -151,17 +156,17 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 	}
 
 	// Each query gets its own stream per RFC 9250 §4.2. The connection is shared across
-	// all concurrent Resolve() calls — QUIC multiplexes streams safely, so opening/reading
+	// all concurrent Resolve() calls; QUIC multiplexes streams safely, so opening/reading
 	// our own stream never disturbs a sibling's. What we must not do is tear the shared
 	// connection down out from under in-flight siblings: every teardown below is scoped to
 	// the exact *conn we used (recycleConn), so a stale/racing close can't kill a connection
-	// a sibling already replaced (ISSUES 31 — shared-connection teardown race).
+	// a sibling already replaced (Issue 31, shared-connection teardown race).
 	stream, err := q.openStream(ctx, conn)
 	if err != nil {
 		// This connection is unusable (server closed it, or it idled out). Recycle this
 		// conn (only if it's still the pooled one) and dial a fresh one. A stream that
 		// cannot even be opened means the outer retry has nothing to add, so this local
-		// re-dial is kept — but classified non-retryable to avoid a third attempt.
+		// re-dial is kept, but classified non-retryable to avoid a third attempt.
 		q.recycleConn(conn)
 		conn, err = q.getConnection(ctx)
 		if err != nil {
@@ -175,17 +180,17 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 	}
 
 	// Bound the whole exchange with a stream deadline. QUIC stream reads honor the stream's
-	// deadline, NOT the context — without this, a read on a silently-dead pooled connection
+	// deadline, not the context. Without this, a read on a silently-dead pooled connection
 	// blocks until the 30s MaxIdleTimeout (the 25.9s+ max-latency outlier, Issue 31). With it,
-	// a stale conn's read fails in streamExchangeTimeout and the exchange retry re-dials fast.
+	// a stale conn's read fails in streamTimeout() and the exchange retry re-dials fast.
 	// If the caller's ctx deadline is sooner, honor that instead.
-	deadline := time.Now().Add(streamExchangeTimeout)
+	deadline := time.Now().Add(q.streamTimeout())
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
 	stream.SetDeadline(deadline)
 
-	// Encode DNS message. A pack failure is the query's fault, not the connection's — not
+	// Encode DNS message. A pack failure is the query's fault, not the connection's, so it is not
 	// retryable.
 	msgBytes, err := msg.Pack()
 	if err != nil {
@@ -211,15 +216,15 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 		return nil, true, fmt.Errorf("DoQ write msg: %w", err)
 	}
 
-	// Close write side of stream (sends FIN) — signal end of request
+	// Close write side of stream (sends FIN) to signal end of request
 	// In quic-go, stream.Close() only closes the send side, reads remain open
 	stream.Close()
 
 	// Read response length prefix (2 bytes). A read failure here is stream-scoped (this
-	// query's stream), not proof the shared connection is dead — recycleConn only recycles
-	// if this conn is still the pooled one, so a sibling reading a healthy stream is never
-	// disturbed. Marked retryable: on a reused-but-stale conn this is exactly the idle-gap
-	// failure the outer retry silences.
+	// query's stream), not proof the shared connection is dead. recycleConn takes the conn
+	// out of the pool so new queries dial fresh, but defers the actual close, so a sibling
+	// reading a healthy stream on it still gets its answer. Marked retryable: on a
+	// reused-but-stale conn this is exactly the idle-gap failure the outer retry silences.
 	lengthBuf := make([]byte, 2)
 	if _, err := io.ReadFull(stream, lengthBuf); err != nil {
 		q.recycleConn(conn)
@@ -248,9 +253,9 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 
 	// Transport-layer correlation guard (defense in depth, ISSUES 31). Each DoQ query has
 	// its own stream, so the response read off this stream is by construction the answer to
-	// this query — but we refuse to return a message whose question does not match what we
+	// this query, but we refuse to return a message whose question does not match what we
 	// sent rather than ever hand a caller a foreign answer. RFC 9250 forces the wire ID to 0,
-	// so the ID is not a usable discriminator — the question section is. Retryable, and
+	// so the ID is not a usable discriminator; the question section is. Retryable, and
 	// logged distinctly by the caller since a mismatch is the rare, serious case.
 	if !doqResponseMatchesQuery(msg, resp) {
 		q.recycleConn(conn)
@@ -259,7 +264,7 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 
 	// Reject a truncated or degraded-empty response (Issue 31, empty-answer-on-retry). Both
 	// are ways a stale-conn retry hands back a frame that parses and echoes the question but
-	// carries no usable answer — relaying it reaches the client as an address-less "success".
+	// carries no usable answer; relaying it reaches the client as an address-less "success".
 	// Retryable, so the exchange re-asks on a fresh connection; a legitimate NODATA passes.
 	if err := doqResponseUsable(resp); err != nil {
 		q.recycleConn(conn)
@@ -275,7 +280,7 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 }
 
 // openStreamTimeout bounds how long we wait to open a stream on a pooled connection.
-// A QUIC peer that vanished SILENTLY (suspend, cable pull — no CONNECTION_CLOSE frame)
+// A QUIC peer that vanished silently (suspend, cable pull, no CONNECTION_CLOSE frame)
 // leaves the conn looking alive until our 30s MaxIdleTimeout fires, so OpenStreamSync
 // would otherwise block the full 30s (this is the 25.9s+ max-latency outlier in the
 // field stats, Issue 31). Capping it here lets recycleConn + the exchange retry re-dial
@@ -283,13 +288,41 @@ func (q *DoQResolver) exchangeOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg,
 // never trips in the normal case.
 const openStreamTimeout = 2 * time.Second
 
-// streamExchangeTimeout bounds the write+read of a single DoQ exchange via the stream
-// deadline (QUIC stream I/O honors the deadline, not the context). Deliberately well under
-// a caller's typical 5s query budget so that when the FIRST attempt trips this on a stale
-// conn, there is still budget left for the exchange retry to re-dial and succeed (Issue 31).
-// Sized for a LAN leg with sub-ms RTT plus upstream slack; trips instead of hanging to the
-// 30s idle timeout. The caller's ctx deadline still wins when it is sooner.
-const streamExchangeTimeout = 2 * time.Second
+// The exchange timeout bounds the write+read of a single DoQ exchange via the stream
+// deadline (QUIC stream I/O honors the deadline, not the context). Deliberately under a
+// caller's typical 5s query budget so that when the first attempt trips it on a stale conn,
+// there is still budget left for the exchange retry to re-dial and succeed (Issue 31). It
+// trips instead of hanging to the 30s idle timeout. The caller's ctx deadline still wins
+// when it is sooner.
+//
+// lanExchangeTimeout fits a LAN leg (sub-ms RTT, e.g. Mode-1 -> Mode-2 on the router).
+// internetExchangeTimeout fits a public upstream: tens of ms of RTT, recursion on a cache
+// miss, and a lost packet costs a QUIC retransmit (~1-1.5s observed in the field). 2s
+// there timed out healthy replies (2026-11, AdGuard field failure). 3s still leaves ~2s
+// of a 5s budget for the retry, which resumes at 1-RTT.
+const (
+	lanExchangeTimeout      = 2 * time.Second
+	internetExchangeTimeout = 3 * time.Second
+)
+
+// exchangeTimeoutFor picks the exchange timeout from the dial address: loopback, private,
+// and link-local IPs are LAN legs; anything else, including a hostname, is treated as an
+// Internet leg (the longer timeout is the safe side for an unknown path).
+func exchangeTimeoutFor(dialHost string) time.Duration {
+	if ip := net.ParseIP(dialHost); ip != nil &&
+		(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		return lanExchangeTimeout
+	}
+	return internetExchangeTimeout
+}
+
+// streamTimeout returns this resolver's exchange timeout (zero value = LAN timeout).
+func (q *DoQResolver) streamTimeout() time.Duration {
+	if q.exchangeTimeout > 0 {
+		return q.exchangeTimeout
+	}
+	return lanExchangeTimeout
+}
 
 // openStream opens a bidirectional stream on conn, bounded by openStreamTimeout so a
 // silently-dead pooled connection is detected quickly rather than after the idle timeout.
@@ -308,7 +341,7 @@ func (q *DoQResolver) getConnection(ctx context.Context) (*quic.Conn, error) {
 	// Reuse existing connection only while comfortably inside the idle timeout (§4.4).
 	// Margin widened from 5s to 10s (Issue 31): the peer's 30s MaxIdleTimeout and ours
 	// can disagree by a keepalive interval, and clock/scheduling slop near the edge meant
-	// a "reused" conn was sometimes already half-closed on the server — the first read
+	// a "reused" conn was sometimes already half-closed on the server, and the first read
 	// then failed for a whole batch of concurrent queries at once. Reconnecting at 20s
 	// keeps reuse (the common case is sub-second gaps) while staying clear of the cliff;
 	// the exchange-level retry is the backstop for the races this doesn't cover.
@@ -336,7 +369,7 @@ func (q *DoQResolver) getConnection(ctx context.Context) (*quic.Conn, error) {
 func (q *DoQResolver) dial(ctx context.Context) (*quic.Conn, error) {
 	addr := net.JoinHostPort(q.dialHost, fmt.Sprintf("%d", q.port))
 	tlsConf := &tls.Config{
-		ServerName:         q.host,          // TLS SNI — always the hostname, even when dialing by IP
+		ServerName:         q.host,          // TLS SNI: always the hostname, even when dialing by IP
 		NextProtos:         []string{"doq"}, // RFC 9250: ALPN must be "doq"
 		MinVersion:         tls.VersionTLS13,
 		ClientSessionCache: q.sessionCache, // 1-RTT resume on re-dial (RFC 9250 §5.5.3)
@@ -372,14 +405,22 @@ func (q *DoQResolver) closeConnection() {
 	}
 }
 
-// recycleConn discards a specific connection that a query found unusable, but ONLY if it
-// is still the pooled connection — the crux of the ISSUES 31 fix. The connection is shared
+// recycleConn discards a specific connection that a query found unusable, but only if it
+// is still the pooled connection; this is the crux of the Issue 31 fix. The connection is shared
 // by every concurrent Resolve(); if query A's stream errored on conn X, A must not tear down
-// whatever q.conn is NOW, because a sibling may already have replaced X with a fresh conn Y
+// whatever q.conn is now, because a sibling may already have replaced X with a fresh conn Y
 // that other queries are happily using. Comparing identity (bad == q.conn) means only the
-// FIRST caller to notice conn X is bad clears it; everyone else's recycleConn(X) is a no-op.
+// first caller to notice conn X is bad clears it; everyone else's recycleConn(X) is a no-op.
 // The QUIC connection is reference-safe to CloseWithError more than once, but we avoid
 // closing the live pooled conn a sibling still needs.
+//
+// The close of the bad connection itself is deferred (2026-11 fix). One slow reply trips
+// a stream deadline while siblings on the same conn are still being answered; closing at
+// once failed all of them ("Application error 0x0 (local): connection reset"), and each
+// failure counted toward the upstream's DOWN threshold, so a single slow answer marked a
+// healthy upstream DOWN. Unpooling now and closing after recycleGrace lets in-flight
+// siblings finish (or hit their own deadlines) first. If the conn is truly dead, siblings
+// fail on their own deadlines exactly as before.
 func (q *DoQResolver) recycleConn(bad *quic.Conn) {
 	if bad == nil {
 		return
@@ -389,9 +430,16 @@ func (q *DoQResolver) recycleConn(bad *quic.Conn) {
 		q.conn = nil
 	}
 	q.mu.Unlock()
-	// Close the bad connection itself regardless (idempotent); we only guarded the POOL
-	// pointer above so we don't strand a sibling's freshly-dialed replacement.
-	bad.CloseWithError(0, "connection reset")
+	time.AfterFunc(q.recycleGrace(), func() {
+		bad.CloseWithError(0, "connection reset")
+	})
+}
+
+// recycleGrace covers the longest a sibling can still be using a conn after it is
+// unpooled: it may have just taken the conn from the pool and be opening a stream
+// (openStreamTimeout), then run a full exchange (streamTimeout).
+func (q *DoQResolver) recycleGrace() time.Duration {
+	return openStreamTimeout + q.streamTimeout()
 }
 
 // doqResponseMatchesQuery reports whether resp answers exactly the single question in
@@ -408,7 +456,7 @@ func doqResponseMatchesQuery(query, resp *dns.Msg) bool {
 }
 
 // errDoQTruncated / errDoQEmptyNoSOA mark the two degraded-response rejections so the retry
-// path and tests can identify them. Sentinels — callers compare identity, not chains.
+// path and tests can identify them. Sentinels; callers compare identity, not chains.
 var (
 	// A DoQ response must never be truncated (RFC 9250 §4.3: the TC bit is always 0 over DoQ;
 	// QUIC streams carry a full message, so truncation is a hard protocol error, not a signal
@@ -435,7 +483,7 @@ func doqResponseUsable(resp *dns.Msg) error {
 	return nil
 }
 
-// hasSOA reports whether the authority section carries an SOA record — the marker of a
+// hasSOA reports whether the authority section carries an SOA record, the marker of a
 // real negative answer (NODATA/NXDOMAIN) per RFC 2308 §5. Used to tell a legitimate empty
 // answer from a degraded/emptied one that must not be relayed as success.
 func hasSOA(ns []dns.RR) bool {
