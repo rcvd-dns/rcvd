@@ -111,7 +111,7 @@ func probeSelf(ctx context.Context, protocol, serverName, dialHost string, port 
 			ServerName:         serverName,
 			NextProtos:         []string{"doq"},
 			MinVersion:         tls.VersionTLS13,
-			InsecureSkipVerify: true, //nolint:gosec // retrieve-don't-trust: we report the cert, not trust it
+			InsecureSkipVerify: true, // #nosec G402 -- retrieve-don't-trust: we report the cert, not trust it
 		}
 		conn, err := quic.DialAddr(ctx, addr, tlsConf, &quic.Config{MaxIdleTimeout: 10 * time.Second})
 		if err != nil {
@@ -135,7 +135,7 @@ func dialTCPSelf(ctx context.Context, protocol, serverName, addr string, port in
 		ServerName:         serverName,
 		MinVersion:         tls.VersionTLS12,
 		NextProtos:         alpn,
-		InsecureSkipVerify: true, //nolint:gosec // retrieve-don't-trust: we report the cert, not trust it
+		InsecureSkipVerify: true, // #nosec G402 -- retrieve-don't-trust: we report the cert, not trust it
 	}
 	dialer := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 10 * time.Second},

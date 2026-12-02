@@ -92,7 +92,7 @@ func (b *Blocklist) LoadFiles(paths []string) (skipped int, err error) {
 // loadFile loads a single blocklist file. Returns the count of skipped
 // (invalid) lines.
 func (b *Blocklist) loadFile(path string) (int, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) // #nosec G304 -- operator-configured blocklist path
 	if err != nil {
 		return 0, fmt.Errorf("open file: %w", err)
 	}
@@ -214,7 +214,7 @@ func (b *Blocklist) ReplaceFromFiles(paths []string) (ReloadResult, error) {
 
 	res := ReloadResult{}
 	for _, path := range paths {
-		f, err := os.Open(path)
+		f, err := os.Open(path) // #nosec G304 -- operator-configured blocklist path
 		if err != nil {
 			res.FilesErr++
 			continue

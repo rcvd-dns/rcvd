@@ -148,7 +148,7 @@ func probePinLeaf(ctx context.Context, up *config.UpstreamServer) (*x509.Certifi
 
 	tlsConf := &tls.Config{
 		ServerName:         up.Host,
-		InsecureSkipVerify: true, // pin is the trust root here; we compare the key ourselves
+		InsecureSkipVerify: true, // #nosec G402 -- pin is the trust root here; we compare the key ourselves
 		MinVersion:         tls.VersionTLS12,
 	}
 

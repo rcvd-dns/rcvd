@@ -349,7 +349,7 @@ func (d *DOTListener) handleConnection(conn net.Conn, ctx context.Context) {
 		}
 
 		// Write response with length prefix
-		respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))}
+		respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))} // #nosec G115 -- packStream caps len at dns.MaxMsgSize (65535)
 		if _, err := conn.Write(respLen); err != nil {
 			d.logger.Printf("DoT write length error: %v", err)
 			return

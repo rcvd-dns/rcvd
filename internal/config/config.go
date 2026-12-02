@@ -370,7 +370,7 @@ func LoadForDiagnostics(path string) (*Config, error) {
 }
 
 func load(path string, materializeToken bool) (*Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-supplied config path
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
@@ -513,7 +513,7 @@ func tokenFromDotenv(path, key string) (string, error) {
 			path, info.Mode().Perm())
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-supplied path
 	if err != nil {
 		return "", fmt.Errorf("%w", err)
 	}

@@ -249,7 +249,7 @@ func (z ddrZone) svcbResponse(query *dns.Msg) *dns.Msg {
 		// is emitted, and the automatically-mandatory rule then applies without an explicit
 		// "mandatory" SvcParam (§4.2), so none is added.
 		if d.port != d.defaultPort {
-			params = append(params, &dns.SVCBPort{Port: uint16(d.port)})
+			params = append(params, &dns.SVCBPort{Port: uint16(d.port)}) // #nosec G115 -- port <= 65535 enforced by config validation
 		}
 
 		if d.dohPath {

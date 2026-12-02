@@ -287,7 +287,7 @@ func main() {
 	case "stderr", "":
 		appLogger = logger.New(cfg.Logging.Level, cfg.Logging.Timestamp, os.Stderr)
 	default:
-		logFile, err = os.OpenFile(cfg.Logging.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+		logFile, err = os.OpenFile(cfg.Logging.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640) // #nosec G302 -- log readable by the rcvd group
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error: cannot open log file %s: %v\n", cfg.Logging.File, err)
 			os.Exit(1)

@@ -111,7 +111,7 @@ func (t *TLSResolver) resolveOnce(ctx context.Context, msg *dns.Msg) (*dns.Msg, 
 	}
 
 	// Write length-prefixed DNS message (RFC 1035 §4.2.2)
-	lengthPrefix := []byte{byte(len(msgBytes) >> 8), byte(len(msgBytes))}
+	lengthPrefix := []byte{byte(len(msgBytes) >> 8), byte(len(msgBytes))} // #nosec G115 -- len capped at dns.MaxMsgSize (65535) above
 	if _, err := conn.Write(lengthPrefix); err != nil {
 		t.closeConnection()
 		return nil, fmt.Errorf("DoT write length: %w", err)

@@ -36,7 +36,7 @@ func SocketPath(configPath string) string {
 	// Fallback: $XDG_RUNTIME_DIR/rcvd/ — for dev/workstation use running as a regular user.
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
 		fallbackDir := filepath.Join(xdg, "rcvd")
-		if err := os.MkdirAll(fallbackDir, 0755); err == nil {
+		if err := os.MkdirAll(fallbackDir, 0700); err == nil { // #nosec G703 -- under the invoking user's own XDG_RUNTIME_DIR
 			return filepath.Join(fallbackDir, name)
 		}
 	}
@@ -113,7 +113,7 @@ func ListenAndServe(ctx context.Context, socketPath string, stats *Stats, versio
 
 	// Set socket permissions: owner + group read/write.
 	// The rcvd daemon runs as user rcvd; admins in the rcvd group can query stats.
-	if err := os.Chmod(socketPath, 0660); err != nil {
+	if err := os.Chmod(socketPath, 0660); err != nil { // #nosec G302 -- rcvd group admins may query stats
 		return fmt.Errorf("chmod socket: %w", err)
 	}
 

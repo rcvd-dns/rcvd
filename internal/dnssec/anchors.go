@@ -37,7 +37,7 @@ func DefaultTrustAnchors() ([]TrustAnchor, error) {
 // Letting a packager point at the system anchor file means the distro owns
 // anchor updates (incl. KSK rollovers) the normal way, without recompiling rcvd.
 func LoadTrustAnchorsFromFile(path string) ([]TrustAnchor, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-configured trust anchor path
 	if err != nil {
 		return nil, fmt.Errorf("read trust anchor file %q: %w", path, err)
 	}

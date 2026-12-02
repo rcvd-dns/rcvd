@@ -422,7 +422,7 @@ func (d *DOQListener) handleStream(ctx context.Context, stream *quic.Stream) {
 	// on a fresh one — the client-side idle-gap re-dial): a clean NO_ERROR / connection-reset
 	// / idle close. That is benign and recovered, so it logs at debug; a genuinely unexpected
 	// write error still logs unconditionally.
-	respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))}
+	respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))} // #nosec G115 -- packStream caps len at dns.MaxMsgSize (65535)
 	if _, err := stream.Write(respLen); err != nil {
 		if isBenignIdleConnErr(err) {
 			d.logBenignIdle("DoQ write length: client connection closed (idle/clean): %v", err)

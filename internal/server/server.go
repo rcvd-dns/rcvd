@@ -794,7 +794,7 @@ func (s *Server) handleTCPConnection(conn net.Conn) {
 			s.logger.Printf("TCP reply exceeded %d bytes; sent SERVFAIL instead", dns.MaxMsgSize)
 		}
 
-		respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))}
+		respLen := []byte{byte(len(respBuf) >> 8), byte(len(respBuf))} // #nosec G115 -- packStream caps len at dns.MaxMsgSize (65535)
 		if _, err := conn.Write(respLen); err != nil {
 			s.logger.Printf("TCP write length error: %v", err)
 			return

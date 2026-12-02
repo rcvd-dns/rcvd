@@ -84,7 +84,7 @@ var ErrEmptyAllowlist = errors.New("allowlist is empty")
 // scanAllowlistFile parses one file into the provided maps (no lock held).
 // First invalid line aborts the whole load with a "file:line" error.
 func scanAllowlistFile(path string, domains, wildcard, exact map[string]bool) error {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- operator-configured allowlist path
 	if err != nil {
 		return fmt.Errorf("open file: %w", err)
 	}
