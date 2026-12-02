@@ -3,8 +3,8 @@ rcvd(1) manpage
 
 Files
 -----
-  rcvd.1.md       Markdown source — EDIT THIS
-  rcvd.1          Rendered roff manpage — GENERATED from rcvd.1.md.
+  rcvd.1.md       Markdown source. EDIT THIS
+  rcvd.1          Rendered roff manpage. GENERATED from rcvd.1.md.
   Containerfile   Throwaway Ubuntu image for viewing the manpage.
 
 Workflow

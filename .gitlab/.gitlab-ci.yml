@@ -54,6 +54,15 @@ verify-anchors:
     - apk add --no-cache openssl curl
     - sh scripts/verify-anchors.sh
 
+# Fail if the committed man/rcvd.1 is stale against its source man/rcvd.1.md.
+# go-md2man is pinned so roff output is reproducible; cmp avoids needing git.
+man-page:
+  stage: test
+  script:
+    - go install github.com/cpuguy83/go-md2man/v2@v2.0.7
+    - "$GOPATH/bin/go-md2man -in man/rcvd.1.md -out /tmp/rcvd.1"
+    - 'cmp man/rcvd.1 /tmp/rcvd.1 || { echo "man/rcvd.1 is stale; run: make man" >&2; exit 1; }'
+
 # Template for the per-target cross-compile jobs. Each sets GOOS/GOARCH and the
 # artifact name; the recipe (static, stripped, -trimpath) is identical to scripts/.
 .build:

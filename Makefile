@@ -50,7 +50,7 @@ build-mac-arm64:
 # rcvd.1 is generated from rcvd.1.md - never hand-edit the roff.
 man:
 	@if [ ! -x "$(MD2MAN)" ]; then \
-		echo "go-md2man not found at $(MD2MAN) — install: go install github.com/cpuguy83/go-md2man/v2@latest" >&2; \
+		echo "go-md2man not found at $(MD2MAN); install: go install github.com/cpuguy83/go-md2man/v2@latest" >&2; \
 		exit 1; \
 	fi
 	$(MD2MAN) -in man/rcvd.1.md -out man/rcvd.1
