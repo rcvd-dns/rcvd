@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 )
 
 // VerifySelf probes THIS instance's own Mode-2 listeners (DoH/DoT/DoQ) and reports the
-// certificate each one actually presents to clients — the inward-looking mirror of
+// certificate each one actually presents to clients - the inward-looking mirror of
 // VerifyUpstreams. It is the answer to "what am I presenting, is it valid, when does it
 // expire, and is it the real CA-issued cert or still the self-signed autogen?".
 //
@@ -26,12 +27,12 @@ import (
 //
 // serverNameOverride sets the TLS SNI for the probe. Precedence when it is empty: the DoH
 // listener falls back to the first tls_automation hostname (dohHostname, from allowed_domains)
-// when its bind is an IP — so a real public deployment probes the actual cert (e.g.
+// when its bind is an IP - so a real public deployment probes the actual cert (e.g.
 // doh.example.net) instead of the "localhost" autogen SAN, with no need to remember
 // -server-name. Absent both, the SNI is derived from the listener's configured host (falling
 // back to "localhost", which the autogen SAN always covers).
 //
-// dohHostname is the configured DoH hostname (tls_automation allowed_domains[0], or "") — it is
+// dohHostname is the configured DoH hostname (tls_automation allowed_domains[0], or "") - it is
 // both reported in the header and used as the DoH SNI default described above.
 //
 // Returns the formatted report and a bool that is true only if every probed endpoint
@@ -40,7 +41,7 @@ func VerifySelf(ctx context.Context, configPath string, cfg *config.UpstreamConf
 	if !cfg.Enabled {
 		return "RCVD Self (Mode-2) TLS Verification\n" +
 			fmt.Sprintf("  Config: %s\n\n", configPath) +
-			"  Mode 2 (upstream service) is not enabled in this config — nothing to verify.\n" +
+			"  Mode 2 (upstream service) is not enabled in this config - nothing to verify.\n" +
 			"  (--verify-self inspects the cert THIS instance presents on its DoH/DoT/DoQ listeners.)\n", false
 	}
 
@@ -63,6 +64,13 @@ func VerifySelf(ctx context.Context, configPath string, cfg *config.UpstreamConf
 			} else {
 				serverName = ep.sni
 			}
+		}
+
+		if ep.err != "" {
+			results = append(results, UpstreamResult{
+				Name: "Mode-2 " + ep.protocol, Host: serverName, Success: false, Error: ep.err,
+			})
+			continue
 		}
 
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -95,7 +103,7 @@ func VerifySelf(ctx context.Context, configPath string, cfg *config.UpstreamConf
 // it presents. Two things differ deliberately from the upstream probes:
 //
 //   - InsecureSkipVerify is TRUE. The whole point is to RETRIEVE and report the served cert,
-//     including a self-signed `tls_cert_autogen` one — which would fail chain verification and
+//     including a self-signed `tls_cert_autogen` one - which would fail chain verification and
 //     abort the handshake before we could inspect it. We are not deciding to TRUST the cert
 //     (that's a client's job against the public PKI); we are reporting WHAT is being served, and
 //     classifySelfCert() then labels it self-signed vs CA-issued from the chain itself.
@@ -155,6 +163,25 @@ type selfEndpoint struct {
 	dialHost string // address to connect to (loopback substituted for an unspecified bind)
 	port     int
 	sni      string // default TLS SNI when no override is given
+	err      string // set when the listen address could not be turned into a probe target
+}
+
+// listenPort resolves the port part of a listen address. It accepts a number or a
+// service name (e.g. "https", "domain-s"), the same as the listener itself does, so a
+// named port is probed on its real number and not on port 0.
+func listenPort(portStr, proto string) (int, error) {
+	if p, err := strconv.Atoi(portStr); err == nil {
+		return p, nil
+	}
+	network := "tcp"
+	if proto == "DoQ" {
+		network = "udp"
+	}
+	p, err := net.LookupPort(network, portStr)
+	if err != nil {
+		return 0, fmt.Errorf("cannot resolve listen port %q: %w", portStr, err)
+	}
+	return p, nil
 }
 
 // selfEndpoints turns the configured Mode-2 listen addresses into probe targets. An
@@ -170,8 +197,11 @@ func selfEndpoints(cfg *config.UpstreamConfig) []selfEndpoint {
 		if err != nil {
 			return
 		}
-		port := 0
-		fmt.Sscanf(portStr, "%d", &port)
+		port, perr := listenPort(portStr, proto)
+		if perr != nil {
+			eps = append(eps, selfEndpoint{protocol: proto, dialHost: host, err: perr.Error()})
+			return
+		}
 
 		dialHost := host
 		sni := host
@@ -195,7 +225,7 @@ func selfEndpoints(cfg *config.UpstreamConfig) []selfEndpoint {
 
 // formatSelfResults renders the self-verification report. It reuses the per-cert detail layout
 // of the upstream report but frames the summary inward ("what I present") and adds an explicit
-// self-signed-vs-CA classification — the single most useful line for a Mode-2 operator.
+// self-signed-vs-CA classification - the single most useful line for a Mode-2 operator.
 func formatSelfResults(configPath, dohHostname string, results []UpstreamResult) string {
 	var b strings.Builder
 
@@ -217,7 +247,7 @@ func formatSelfResults(configPath, dohHostname string, results []UpstreamResult)
 		}
 
 		if !r.Success {
-			fmt.Fprintf(&b, "  Connection:  FAILED — %s\n", r.Error)
+			fmt.Fprintf(&b, "  Connection:  FAILED - %s\n", r.Error)
 			b.WriteString("  (is this instance running with this Mode-2 listener enabled?)\n\n")
 			continue
 		}
@@ -248,7 +278,7 @@ func formatSelfResults(configPath, dohHostname string, results []UpstreamResult)
 				fmt.Fprintf(&b, "      SANs:         %s\n", strings.Join(cert.SANs, ", "))
 			}
 			daysRemaining := int(math.Max(0, time.Until(cert.NotAfter).Hours()/24))
-			fmt.Fprintf(&b, "      Valid:        %s — %s (%d days remaining)\n",
+			fmt.Fprintf(&b, "      Valid:        %s - %s (%d days remaining)\n",
 				cert.NotBefore.Format("2006-01-02"), cert.NotAfter.Format("2006-01-02"), daysRemaining)
 			fmt.Fprintf(&b, "      Key:          %s %s\n", cert.KeyAlgorithm, cert.KeyDetail)
 			if i == 0 {
@@ -256,7 +286,7 @@ func formatSelfResults(configPath, dohHostname string, results []UpstreamResult)
 				// The SPKI pin is the value a CLIENT pins via [[upstreams]] pinned_pubkey.
 				// Printing it here (server side) so an operator managing BOTH ends can copy it
 				// straight from --verify-self into the client config, then confirm with
-				// --verify-pin — same "sha256//…" form on both sides, no format conversion.
+				// --verify-pin - same "sha256//…" form on both sides, no format conversion.
 				fmt.Fprintf(&b, "      SPKI pin:     %s\n", cert.SPKIPin)
 			}
 		}
@@ -272,7 +302,7 @@ func formatSelfResults(configPath, dohHostname string, results []UpstreamResult)
 		if r.DaysRemaining > 30 {
 			fmt.Fprintf(&b, "  Expiry:       %s(%d days remaining)\n", expires, r.DaysRemaining)
 		} else if r.DaysRemaining > 0 {
-			fmt.Fprintf(&b, "  Expiry:       WARNING — %s(only %d days remaining)\n", expires, r.DaysRemaining)
+			fmt.Fprintf(&b, "  Expiry:       WARNING - %s(only %d days remaining)\n", expires, r.DaysRemaining)
 		} else {
 			fmt.Fprintf(&b, "  Expiry:       EXPIRED %s\n", strings.TrimSpace(expires))
 		}
@@ -323,10 +353,10 @@ func isLocalIP(ip net.IP) bool {
 }
 
 // classifySelfCert inspects the presented chain and describes where the cert came from, in the
-// terms a Mode-2 operator cares about: a self-signed cert (the tls_cert_autogen path — leaf is
+// terms a Mode-2 operator cares about: a self-signed cert (the tls_cert_autogen path - leaf is
 // its own issuer, no chain) versus a CA-issued cert (a chain is present / issuer differs), with
-// a best-effort issuer name. This is deliberately heuristic and descriptive, not a trust verdict
-// — trust against the public PKI is what a real client does; here we just tell the operator what
+// a best-effort issuer name. This is deliberately heuristic and descriptive, not a trust verdict.
+// Trust against the public PKI is what a real client does; here we just tell the operator what
 // they are serving.
 func classifySelfCert(certs []CertInfo) string {
 	if len(certs) == 0 {
@@ -335,14 +365,14 @@ func classifySelfCert(certs []CertInfo) string {
 	leaf := certs[0]
 	selfSigned := leaf.Subject == leaf.Issuer && len(certs) == 1
 	if selfSigned {
-		return "SELF-SIGNED (tls_cert_autogen or self-signed file) — NOT a public-CA cert; " +
+		return "SELF-SIGNED (tls_cert_autogen or self-signed file) - NOT a public-CA cert; " +
 			"browsers/standards clients will reject it unless they trust it explicitly"
 	}
 	issuer := issuerCommonName(leaf.Issuer)
 	if issuer == "" {
 		issuer = leaf.Issuer
 	}
-	return fmt.Sprintf("CA-ISSUED — issuer %q (chain length %d)", issuer, len(certs))
+	return fmt.Sprintf("CA-ISSUED - issuer %q (chain length %d)", issuer, len(certs))
 }
 
 // issuerCommonName pulls the CN out of an RFC 2253 issuer DN string ("CN=...,O=...") for a

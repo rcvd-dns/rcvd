@@ -1,4 +1,4 @@
-# rcvd 1 "2 December 2026" "rcvd 0.3.2" "User Commands"
+# rcvd 1 "2026-12-02" "rcvd 0.3.2" "User Commands"
 
 ## NAME
 
@@ -85,12 +85,13 @@ reload fail and keeps the previous list active.
 
 Load the configuration, probe every configured upstream with a real, **CA-validating** TLS handshake, and print the certificate chain
 for each: subject, issuer, SANs, validity window, key type, and SHA-256 fingerprint. Does not require a running instance. Exits
-non-zero if any upstream probe fails.
+non-zero if any upstream probe fails, except as noted for pinned upstreams below.
 
 This verb asks only "does the upstream present a CA-valid (Web-PKI or private-CA) certificate for its name?" It is intentionally
-**not** pin-aware. An upstream that is verified in production by an SPKI **pin** (a self-signed leg with **pinned_pubkey** set) will
-fail here with *certificate signed by unknown authority*. That is expected and does not mean the live path is broken. The output flags
-such an upstream and points to **-verify-pin**. Use **-verify-pin** to validate a pinned upstream.
+**not** pin-aware. An upstream that is verified in production by an SPKI **pin** (a self-signed leg with **pinned_pubkey** set) is
+rejected by the CA check with *certificate signed by unknown authority*. That is expected and does not mean the live path is broken,
+so such an upstream is reported as **SKIPPED** (with the CA error shown for reference) and does not affect the exit status. A pinned
+upstream that cannot be reached at all is still reported as **FAILED**. Use **-verify-pin** to validate a pinned upstream.
 
 **-verify-pin**
 

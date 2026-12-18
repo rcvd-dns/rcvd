@@ -111,7 +111,7 @@ func main() {
 	showAudit := flag.Bool("audit", false, "query running instance for live posture audit and exit")
 	blocklistReload := flag.Bool("blocklist-reload", false, "trigger an async blocklist file reload in the running instance and exit")
 	allowlistReload := flag.Bool("allowlist-reload", false, "trigger a synchronous allowlist file reload in the running instance and exit (0 on success, 1 on failure)")
-	verifyUpstream := flag.Bool("verify-upstream", false, "verify upstream TLS certificates (CA-validating) and exit")
+	verifyUpstream := flag.Bool("verify-upstream", false, "verify upstream certificates against the CA chain and exit (pinned upstreams: use -verify-pin)")
 	verifyPin := flag.Bool("verify-pin", false, "validate each upstream's configured pinned_pubkey against the live server and exit")
 	showPin := flag.Int("show-pin", -1, "probe upstream at the given 0-based index, print its SPKI pin (sha256//…) to stdout, and exit")
 	verifySelf := flag.Bool("verify-self", false, "verify the TLS certificate THIS instance presents on its Mode-2 listeners and exit")
@@ -897,7 +897,7 @@ Flags:
   -allowlist-reload
     	trigger a synchronous allowlist file reload in the running instance and exit (exit 0 on success, 1 on failure)
   -verify-upstream
-    	verify upstream TLS certificates (CA-validating) and exit
+    	verify upstream certificates against the CA chain and exit (pinned upstreams: use -verify-pin)
   -verify-pin
     	validate each upstream's configured pinned_pubkey against the live server and exit
   -show-pin int

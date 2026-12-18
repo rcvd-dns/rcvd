@@ -15,7 +15,7 @@ import (
 // (bootstrap: --show-pin → config: pinned_pubkey → audit: --verify-pin).
 //
 // Unlike --verify-upstream (which CA-validates) and --verify-pin (which compares an
-// already-configured pin), --show-pin needs NO pin configured — that's the point:
+// already-configured pin), --show-pin needs NO pin configured - that's the point:
 // you're generating one. It probes the leaf with CA validation OFF (we only want to
 // read the key, not judge the chain), so it works for a self-signed leg too.
 //
@@ -39,7 +39,7 @@ func ShowPin(ctx context.Context, upstreams []config.UpstreamServer, index int) 
 
 	// Reuse the pin-path leaf probe (InsecureSkipVerify + no hostname judgment) so
 	// --show-pin reads the SAME leaf the pinned resolver path would, and works on a
-	// self-signed leg. We compute the pin from that leaf — the single source of
+	// self-signed leg. We compute the pin from that leaf - the single source of
 	// truth in config.SPKIPin, shared with --verify-pin and the config loader.
 	leaf, _, err := probePinLeaf(probeCtx, &up)
 	if err != nil {

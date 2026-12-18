@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -35,8 +36,43 @@ type UpstreamResult struct {
 	HostnameValid bool
 	DaysRemaining int
 	Pinned        bool   // this upstream has a pinned_pubkey configured
+	CertRejected  bool   // the dial failed because the CA-chain check rejected the certificate
 	Addr          string // address the connection actually reached (host:port)
 	DialHost      string // name or IP handed to the dialer, before resolution
+}
+
+// pinSkipped reports whether this result is a pinned upstream whose certificate was
+// rejected by the CA-chain check. That is expected: the live path verifies it by SPKI
+// pin, not CA chain, so it is reported as SKIPPED and does not fail the exit code.
+// A pinned upstream that fails for any other reason (timeout, refused) still fails.
+func (r UpstreamResult) pinSkipped() bool {
+	return r.Pinned && !r.Success && r.CertRejected
+}
+
+// upstreamProtocol returns the protocol label for an upstream from its config, so the
+// header line is labeled even when the probe fails before a handshake completes.
+func upstreamProtocol(up config.UpstreamServer) string {
+	switch {
+	case up.DoQ:
+		return "DoQ"
+	case up.DoT:
+		return "DoT"
+	case up.DoH:
+		return "DoH"
+	}
+	return ""
+}
+
+// isCertVerifyError reports whether a dial error came from certificate verification.
+// The TLS dialers wrap *tls.CertificateVerificationError; quic-go flattens the TLS
+// error into a CRYPTO_ERROR transport error that keeps only the message text, so the
+// string check covers the DoQ path.
+func isCertVerifyError(err error) bool {
+	var cve *tls.CertificateVerificationError
+	if errors.As(err, &cve) {
+		return true
+	}
+	return strings.Contains(err.Error(), "tls: failed to verify certificate")
 }
 
 // CertInfo holds human-readable certificate details.
@@ -49,7 +85,7 @@ type CertInfo struct {
 	KeyAlgorithm string
 	KeyDetail    string // e.g. "P-256", "RSA 2048"
 	Fingerprint  string // SHA256 colon-hex
-	SPKIPin      string // "sha256//BASE64" — ready to paste into a client's pinned_pubkey
+	SPKIPin      string // "sha256//BASE64" - ready to paste into a client's pinned_pubkey
 }
 
 // VerifyUpstreams probes each configured upstream and returns formatted output.
@@ -74,14 +110,16 @@ func VerifyUpstreams(ctx context.Context, configPath string, upstreams []config.
 
 		if err != nil {
 			result = &UpstreamResult{
-				Success: false,
-				Error:   err.Error(),
+				Success:      false,
+				Error:        err.Error(),
+				CertRejected: isCertVerifyError(err),
 			}
 		}
 
 		result.Name = up.Name
 		result.Host = up.Host
 		result.Port = up.Port
+		result.Protocol = upstreamProtocol(up)
 		result.Pinned = up.PinnedPubKey != ""
 		result.DialHost = dialHost
 
@@ -90,7 +128,7 @@ func VerifyUpstreams(ctx context.Context, configPath string, upstreams []config.
 
 	allOK := true
 	for _, r := range results {
-		if !r.Success {
+		if !r.Success && !r.pinSkipped() {
 			allOK = false
 			break
 		}
@@ -157,7 +195,7 @@ func probeDoQ(ctx context.Context, host, dialHost string, port int) (*UpstreamRe
 }
 
 // probeDoH connects via TLS to the HTTPS port and extracts the certificate chain.
-// We only need the TLS handshake — no HTTP request is sent.
+// We only need the TLS handshake - no HTTP request is sent.
 // host is TLS ServerName for SNI; dialHost is the connection target (IP or hostname).
 func probeDoH(ctx context.Context, host, dialHost string, port int) (*UpstreamResult, error) {
 	addr := net.JoinHostPort(dialHost, fmt.Sprintf("%d", port))
@@ -203,7 +241,7 @@ func buildResult(protocol, host string, port int, state tls.ConnectionState) *Up
 	// Extract certificate info
 	result.Certs = extractCerts(state.PeerCertificates)
 
-	// Chain validation — Go already verified this during handshake (InsecureSkipVerify=false),
+	// Chain validation - Go already verified this during handshake (InsecureSkipVerify=false),
 	// but we verify again explicitly for the human-readable output.
 	roots, err := x509.SystemCertPool()
 	if err != nil || roots == nil {
@@ -303,28 +341,34 @@ func upstreamProbedLine(dialHost, remote string) string {
 func formatResults(configPath string, results []UpstreamResult) string {
 	var b strings.Builder
 
-	b.WriteString("RCVD Upstream TLS Verification\n")
+	b.WriteString("RCVD Upstream TLS Verification (CA chain)\n")
 	b.WriteString(fmt.Sprintf("  Config: %s\n", configPath))
 	b.WriteByte('\n')
 
 	for i, r := range results {
-		// Index is 0-based and matches the [[upstreams]] order — it is the value an
-		// operator passes to the planned `--verify-upstream-key <index>` (see TODO.md).
+		// Index is 0-based and matches the [[upstreams]] order; it is the value an
+		// operator passes to `--show-pin <index>`.
 		b.WriteString(fmt.Sprintf("Upstream %d: %s [%s] %s:%d\n", i, r.Name, r.Protocol, r.Host, r.Port))
 		if line := upstreamProbedLine(r.DialHost, r.Addr); line != "" {
 			b.WriteString(line)
 		}
 
+		// This upstream is pin-verified in production (InsecureSkipVerify + SPKI
+		// compare, resolver/pin.go), not CA-verified, so a CA-chain rejection here is
+		// expected for a pin-only self-signed leg and does not mean the live path is
+		// broken. Report it as SKIPPED, keep the raw error for reference, and steer the
+		// operator to --verify-pin. --verify-upstream itself stays deliberately CA-only.
+		if r.pinSkipped() {
+			b.WriteString("  Connection:  SKIPPED - pinned upstream (CA check n/a); use --verify-pin\n")
+			b.WriteString(fmt.Sprintf("               CA check: %s\n", r.Error))
+			b.WriteByte('\n')
+			continue
+		}
 		if !r.Success {
-			b.WriteString(fmt.Sprintf("  Connection:  FAILED — %s\n", r.Error))
-			// This upstream is pin-verified in production (InsecureSkipVerify + SPKI
-			// compare, resolver/pin.go), NOT CA-verified — so a CA-chain failure here
-			// is EXPECTED for a pin-only self-signed leg and does NOT mean the live
-			// path is broken. Steer the operator to the verb that asks the right
-			// question. --verify-upstream itself stays deliberately CA-only (TODO.md).
+			b.WriteString(fmt.Sprintf("  Connection:  FAILED - %s\n", r.Error))
 			if r.Pinned {
-				b.WriteString("               (this upstream sets pinned_pubkey — it is verified by SPKI pin,\n")
-				b.WriteString("                not CA chain; use --verify-pin to validate the configured pin)\n")
+				b.WriteString("               (pinned upstream, but this is not a CA-chain rejection;\n")
+				b.WriteString("                the server could not be reached, so --verify-pin will fail too)\n")
 			}
 			b.WriteByte('\n')
 			continue
@@ -362,7 +406,7 @@ func formatResults(configPath string, results []UpstreamResult) string {
 			}
 
 			daysRemaining := int(math.Max(0, time.Until(cert.NotAfter).Hours()/24))
-			b.WriteString(fmt.Sprintf("      Valid:        %s — %s (%d days remaining)\n",
+			b.WriteString(fmt.Sprintf("      Valid:        %s - %s (%d days remaining)\n",
 				cert.NotBefore.Format("2006-01-02"),
 				cert.NotAfter.Format("2006-01-02"),
 				daysRemaining,
@@ -373,11 +417,10 @@ func formatResults(configPath string, results []UpstreamResult) string {
 			if i == 0 {
 				b.WriteString(fmt.Sprintf("      Fingerprint:  %s\n", cert.Fingerprint))
 				// SPKI pin of the leaf key. Only shown when this upstream actually has a
-				// pinned_pubkey configured — for an unpinned public resolver (e.g. 9.9.9.9)
-				// printing a computed pin misleadingly implies pinning is in force when it
-				// is not. To obtain a pin for MANUAL pinning of a currently-unpinned
-				// upstream, a dedicated key-only command is planned (see TODO). When shown,
-				// this survives cert re-issue with the same keypair.
+				// pinned_pubkey configured; for an unpinned public resolver, printing a
+				// computed pin misleadingly implies pinning is in force when it is not.
+				// To get a pin for a currently-unpinned upstream, use
+				// `--show-pin <index>`. The pin survives cert re-issue with the same keypair.
 				if r.Pinned {
 					b.WriteString(fmt.Sprintf("      SPKI pin:     %s\n", cert.SPKIPin))
 				}
@@ -389,17 +432,17 @@ func formatResults(configPath string, results []UpstreamResult) string {
 		if r.ChainValid {
 			b.WriteString("  Chain:     Verified against system CA bundle\n")
 		} else {
-			b.WriteString("  Chain:     FAILED — certificate chain does not verify\n")
+			b.WriteString("  Chain:     FAILED - certificate chain does not verify\n")
 		}
 		if r.HostnameValid {
 			b.WriteString(fmt.Sprintf("  Hostname:  %s matches certificate SANs\n", r.Host))
 		} else {
-			b.WriteString(fmt.Sprintf("  Hostname:  FAILED — %s does not match certificate SANs\n", r.Host))
+			b.WriteString(fmt.Sprintf("  Hostname:  FAILED - %s does not match certificate SANs\n", r.Host))
 		}
 		if r.DaysRemaining > 30 {
 			b.WriteString(fmt.Sprintf("  Expiry:    %d days remaining\n", r.DaysRemaining))
 		} else if r.DaysRemaining > 0 {
-			b.WriteString(fmt.Sprintf("  Expiry:    WARNING — only %d days remaining\n", r.DaysRemaining))
+			b.WriteString(fmt.Sprintf("  Expiry:    WARNING - only %d days remaining\n", r.DaysRemaining))
 		} else {
 			b.WriteString("  Expiry:    EXPIRED\n")
 		}

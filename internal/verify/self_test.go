@@ -56,6 +56,24 @@ func TestSelfEndpoints_HostnameListenerKeepsSNI(t *testing.T) {
 	}
 }
 
+func TestSelfEndpoints_NamedPort(t *testing.T) {
+	cfg := &config.UpstreamConfig{
+		Enabled:   true,
+		ListenDoH: "127.0.0.1:https",
+		ListenDoT: "127.0.0.1:notaport",
+	}
+	eps := selfEndpoints(cfg)
+	if len(eps) != 2 {
+		t.Fatalf("expected 2 endpoints, got %d", len(eps))
+	}
+	if eps[0].port != 443 || eps[0].err != "" {
+		t.Errorf("named port https should resolve to 443, got %+v", eps[0])
+	}
+	if eps[1].err == "" || eps[1].port != 0 {
+		t.Errorf("an unresolvable port should carry an error, not probe port 0, got %+v", eps[1])
+	}
+}
+
 func TestSelfEndpoints_NoneWhenUnconfigured(t *testing.T) {
 	cfg := &config.UpstreamConfig{Enabled: true}
 	if eps := selfEndpoints(cfg); len(eps) != 0 {

@@ -6,13 +6,18 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rcvd-dns/rcvd/internal/config"
 )
 
 // generateTestCert creates a self-signed x509 certificate for testing.
@@ -200,6 +205,64 @@ func TestFormatResultsFailure(t *testing.T) {
 	}
 	if !strings.Contains(output, "connection refused") {
 		t.Error("output should contain error message")
+	}
+}
+
+func TestFormatResultsPinnedSkipped(t *testing.T) {
+	results := []UpstreamResult{
+		{
+			Name: "pinned-cert", Host: "router.lan", Port: 853, Protocol: "DoQ",
+			Pinned: true, CertRejected: true,
+			Error: "QUIC dial: CRYPTO_ERROR 0x12a (local): tls: failed to verify certificate: x509: certificate signed by unknown authority",
+		},
+		{
+			Name: "pinned-down", Host: "router.lan", Port: 853, Protocol: "DoQ",
+			Pinned: true, Error: "QUIC dial: timeout: no recent network activity",
+		},
+	}
+
+	output := formatResults("test.toml", results)
+
+	for _, want := range []string{
+		"(CA chain)",
+		"Upstream 0: pinned-cert [DoQ] router.lan:853",
+		"SKIPPED - pinned upstream (CA check n/a); use --verify-pin",
+		"CA check: QUIC dial:",
+		"Upstream 1: pinned-down [DoQ]",
+		"FAILED - QUIC dial: timeout",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("output missing %q\n%s", want, output)
+		}
+	}
+	if !results[0].pinSkipped() || results[1].pinSkipped() {
+		t.Error("only the CA-rejected pinned upstream should be skipped")
+	}
+}
+
+func TestIsCertVerifyError(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{&tls.CertificateVerificationError{Err: errors.New("x509: unknown authority")}, true},
+		{fmt.Errorf("TLS dial: %w", &tls.CertificateVerificationError{Err: errors.New("x")}), true},
+		{errors.New("CRYPTO_ERROR 0x12a (local): tls: failed to verify certificate: x509: certificate signed by unknown authority"), true},
+		{errors.New("dial tcp 10.0.0.1:853: connect: connection refused"), false},
+	}
+	for _, c := range cases {
+		if got := isCertVerifyError(c.err); got != c.want {
+			t.Errorf("isCertVerifyError(%q) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+func TestUpstreamProtocol(t *testing.T) {
+	if got := upstreamProtocol(config.UpstreamServer{DoQ: true}); got != "DoQ" {
+		t.Errorf("got %q, want DoQ", got)
+	}
+	if got := upstreamProtocol(config.UpstreamServer{DoH: true}); got != "DoH" {
+		t.Errorf("got %q, want DoH", got)
 	}
 }
 

@@ -17,14 +17,14 @@ import (
 )
 
 // VerifyPins validates each upstream's CONFIGURED pinned_pubkey against the
-// certificate the server presents RIGHT NOW — dialing the way the live resolver
+// certificate the server presents RIGHT NOW - dialing the way the live resolver
 // path does (InsecureSkipVerify=true + manual SPKI compare, mirroring
 // internal/resolver/pin.go), NOT the CA-validating way --verify-upstream dials.
 //
 // This is the audit half of the SPKI-pin lifecycle (bootstrap: --verify-upstream's
 // gated pin print; config: pinned_pubkey; audit: --verify-pin). It answers ONE
 // unambiguous question per pinned upstream: does the configured pin still MATCH
-// what the server presents? — so it correctly reports OK for a pin-only, self-
+// what the server presents? - so it correctly reports OK for a pin-only, self-
 // signed leg (posture 3, the encrypted LAN leg) that --verify-upstream FALSE-fails
 // with "certificate signed by unknown authority".
 //
@@ -101,18 +101,18 @@ func VerifyPins(ctx context.Context, configPath string, upstreams []config.Upstr
 		b.WriteString(upstreamProbedLine(r.dialHost, r.remote))
 		switch {
 		case !r.pinned:
-			b.WriteString("  Pin: (none configured) — use --verify-upstream for CA validation\n")
+			b.WriteString("  Pin: (none configured) - use --verify-upstream for CA validation\n")
 		case r.err != "":
 			allOK = false
 			pinnedCount++
-			fmt.Fprintf(&b, "  Pin: FAILED — %s\n", r.err)
+			fmt.Fprintf(&b, "  Pin: FAILED - %s\n", r.err)
 		case r.ok:
 			pinnedCount++
-			fmt.Fprintf(&b, "  Pin: OK — matches configured pinned_pubkey\n       %s\n", r.observed)
+			fmt.Fprintf(&b, "  Pin: OK - matches configured pinned_pubkey\n       %s\n", r.observed)
 		default:
 			allOK = false
 			pinnedCount++
-			b.WriteString("  Pin: MISMATCH — server key does NOT match configured pinned_pubkey\n")
+			b.WriteString("  Pin: MISMATCH - server key does NOT match configured pinned_pubkey\n")
 			fmt.Fprintf(&b, "       configured: %s\n", up_pin(upstreams, i))
 			fmt.Fprintf(&b, "       observed:   %s\n", r.observed)
 		}
@@ -120,7 +120,7 @@ func VerifyPins(ctx context.Context, configPath string, upstreams []config.Upstr
 	}
 
 	if pinnedCount == 0 {
-		b.WriteString("No upstreams have a pinned_pubkey configured — nothing to verify.\n")
+		b.WriteString("No upstreams have a pinned_pubkey configured - nothing to verify.\n")
 	}
 
 	return b.String(), allOK
@@ -138,7 +138,7 @@ func up_pin(upstreams []config.UpstreamServer, i int) string {
 // probePinLeaf dials the upstream with CA validation DISABLED (as the live pinned
 // resolver path does) and returns the peer LEAF certificate plus the address the
 // connection actually reached, WITHOUT judging the
-// pin — the caller does the SPKI compare. We do NOT VerifyHostname here: the pin,
+// pin - the caller does the SPKI compare. We do NOT VerifyHostname here: the pin,
 // not the name, is the trust root on this path, and requiring a hostname match
 // would re-introduce exactly the CA-shaped failure --verify-pin exists to avoid
 // for an IP-reached self-signed leg.

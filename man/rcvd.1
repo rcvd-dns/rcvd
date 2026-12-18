@@ -1,5 +1,5 @@
 .nh
-.TH rcvd 1 "2 December 2026" "rcvd 0.3.2" "User Commands"
+.TH rcvd 1 "2026-12-02" "rcvd 0.3.2" "User Commands"
 .SH NAME
 rcvd - Resilient, Cryptographic, Verifiable DNS
 
@@ -100,13 +100,14 @@ reload fail and keeps the previous list active.
 .PP
 Load the configuration, probe every configured upstream with a real, \fBCA-validating\fP TLS handshake, and print the certificate chain
 for each: subject, issuer, SANs, validity window, key type, and SHA-256 fingerprint. Does not require a running instance. Exits
-non-zero if any upstream probe fails.
+non-zero if any upstream probe fails, except as noted for pinned upstreams below.
 
 .PP
 This verb asks only "does the upstream present a CA-valid (Web-PKI or private-CA) certificate for its name?" It is intentionally
-\fBnot\fP pin-aware. An upstream that is verified in production by an SPKI \fBpin\fP (a self-signed leg with \fBpinned_pubkey\fP set) will
-fail here with \fIcertificate signed by unknown authority\fP\&. That is expected and does not mean the live path is broken. The output flags
-such an upstream and points to \fB-verify-pin\fP\&. Use \fB-verify-pin\fP to validate a pinned upstream.
+\fBnot\fP pin-aware. An upstream that is verified in production by an SPKI \fBpin\fP (a self-signed leg with \fBpinned_pubkey\fP set) is
+rejected by the CA check with \fIcertificate signed by unknown authority\fP\&. That is expected and does not mean the live path is broken,
+so such an upstream is reported as \fBSKIPPED\fP (with the CA error shown for reference) and does not affect the exit status. A pinned
+upstream that cannot be reached at all is still reported as \fBFAILED\fP\&. Use \fB-verify-pin\fP to validate a pinned upstream.
 
 .PP
 \fB-verify-pin\fP

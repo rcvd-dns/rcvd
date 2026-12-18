@@ -12,7 +12,7 @@ import (
 // TestShowPinIndexBounds covers the pure index-validation logic of --show-pin
 // without any network I/O: an out-of-range or negative index must error clearly,
 // and an empty upstream list must error rather than panic. A valid index falls
-// through to the probe (which we do not exercise here — that needs a live server).
+// through to the probe (which we do not exercise here - that needs a live server).
 func TestShowPinIndexBounds(t *testing.T) {
 	two := []config.UpstreamServer{
 		{Name: "a", Host: "a.example", Port: 853, DoQ: true, PinnedPubKey: "sha256//x"},
@@ -45,7 +45,7 @@ func TestShowPinIndexBounds(t *testing.T) {
 }
 
 // TestVerifyPinsSkipsUnpinned confirms an upstream with NO pinned_pubkey is reported
-// as (none configured), NOT probed or failed — so --verify-pin and --verify-upstream
+// as (none configured), NOT probed or failed - so --verify-pin and --verify-upstream
 // never overlap in meaning. With only unpinned upstreams there is nothing to verify,
 // so it reports that and stays allOK=true (no false failure from an un-dialable host).
 func TestVerifyPinsSkipsUnpinned(t *testing.T) {
